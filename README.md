@@ -3,6 +3,8 @@
 ## 1. Objetivo
 Uma instituição financeira tem dados espalhados em vários sistemas. O projeto vai juntar, limpar e organizar esses dados para análise. Primeiro tudo roda no computador (VS Code), depois vai para a AWS.
 
+**Situação em 21/12/2026:** fase local concluída (dados, limpeza, camada curada e publicação no GitHub). A fase AWS ainda não começou.
+
 Todos os dados são **sintéticos** (inventados).
 
 ## 2. O que já foi feito
@@ -30,7 +32,7 @@ financial-data-platform/
 └── requirements.txt
 ```
 
-O `.gitignore` deve conter `.venv/`, `dados/` e `__pycache__/`, para não enviar esses itens ao GitHub. O `requirements.txt` lista as bibliotecas usadas (`faker`, `pytest`).
+O `.gitignore` deve conter `.venv/`, `dados/` e `__pycache__/`, para não enviar esses itens ao GitHub. O `requirements.txt` lista as bibliotecas usadas (`faker`, `pandas`, `pyarrow`, `pytest`).
 
 ### 2.2 Ambiente virtual e bibliotecas
 O ambiente virtual guarda as bibliotecas só deste projeto.
@@ -169,7 +171,7 @@ salvar("transacoes", transacoes)
 Chama a função `salvar` uma vez para cada arquivo.
 
 ## 4. Limpeza dos dados (`codigo/glue/tarefa.py`)
-**Situação:** código escrito, falta confirmar a execução.
+**Situação:** executado com sucesso. Comando que funcionou: `python codigo\glue\tarefa.py`.
 
 ```powershell
 .venv\Scripts\python.exe -m pip install pandas pyarrow
@@ -214,15 +216,147 @@ print("Boas:", len(boas))
 
 Conferência: Total = Repetidas + Rejeitadas + Boas.
 
+### Explicação linha por linha da limpeza
+| Código | O que faz |
+|---|---|
+| `from decimal import Decimal` | Traz o tipo de número exato, próprio para dinheiro |
+| `from pathlib import Path` | Traz a ferramenta de caminhos de pastas |
+| `import pandas as pd` | Traz o pandas (tabelas), com o apelido `pd` |
+| `DADOS = ...parents[2] / "dados"` | Sobe até a pasta do projeto e aponta para `dados` |
+| `pd.read_csv(..., dtype=str)` | Lê o CSV com todas as colunas como texto |
+| `total = len(df)` | Conta as linhas. `df` é a tabela |
+| `df.drop_duplicates(subset="transacao_id")` | Deixa uma linha por identificador |
+| `repetidas = total - len(df)` | Calcula quantas foram removidas |
+| `df["valor"].map(Decimal)` | Converte cada valor de texto para número |
+| `df["conta_id"].isna()` | Marca as linhas sem conta |
+| `(df["valor"] <= 0)` | Marca valor zero ou negativo. O `\|` entre as duas condições significa "ou" |
+| `df[ruim]` e `df[~ruim]` | Separa as ruins e as boas. `~` significa "não" |
+| `for pasta, tabela in [...]` | Repete o salvamento para as duas tabelas |
+| `mkdir(parents=True, exist_ok=True)` | Cria a pasta, se não existir |
+| `to_parquet(..., index=False)` | Salva em Parquet, sem a numeração das linhas |
+| `print(...)` | Mostra o resultado no terminal |
+
+## 4.1 Camada curada (`codigo/glue/curada.py`)
+**Situação:** executado com sucesso.
+
+```powershell
+python codigo\glue\curada.py
+```
+
+O código lê os dados confiáveis, mantém só as transações aprovadas, agrupa por dia e tipo e calcula a quantidade e o valor total. O resultado fica em `dados/curada/`, em CSV e Parquet.
+
+```python
+from pathlib import Path
+import pandas as pd
+
+DADOS = Path(__file__).resolve().parents[2] / "dados"
+
+df = pd.read_parquet(DADOS / "confiavel" / "transacoes.parquet")
+
+# só as aprovadas movimentam dinheiro
+df = df[df["status"] == "aprovada"].copy()
+df["data"] = df["data_hora"].str[:10]
+
+resumo = df.groupby(["data", "tipo"], as_index=False).agg(
+    quantidade=("transacao_id", "count"),
+    valor_total=("valor", "sum"),
+)
+
+pasta = DADOS / "curada"
+pasta.mkdir(parents=True, exist_ok=True)
+resumo.to_parquet(pasta / "resumo_diario.parquet", index=False)
+resumo.to_csv(pasta / "resumo_diario.csv", index=False)
+
+print(resumo.head(10))
+print("Linhas no resumo:", len(resumo))
+```
+
+Fluxo completo no computador: **bruto → confiável (e quarentena) → curada**.
+
+### Explicação linha por linha da camada curada
+| Código | O que faz |
+|---|---|
+| `from pathlib import Path` e `import pandas as pd` | Trazem as ferramentas de caminhos e de tabelas |
+| `DADOS = ...` | Aponta para a pasta `dados` |
+| `pd.read_parquet(...)` | Lê as transações limpas |
+| `df[df["status"] == "aprovada"].copy()` | Mantém só as aprovadas, em uma nova tabela |
+| `df["data_hora"].str[:10]` | Pega os 10 primeiros caracteres: a data, sem a hora |
+| `groupby(["data", "tipo"], as_index=False)` | Agrupa por dia e tipo, mantendo-os como colunas |
+| `("transacao_id", "count")` | Conta as transações de cada grupo |
+| `("valor", "sum")` | Soma os valores de cada grupo |
+| `mkdir(...)` | Cria a pasta `curada` |
+| `to_parquet` e `to_csv` | Salvam o resumo nos dois formatos |
+| `resumo.head(10)` | Mostra as 10 primeiras linhas |
+| `len(resumo)` | Conta as linhas do resumo |
+
 ## 5. Problemas e decisões
 - `No module named 'pyspark'`: o `tarefa.py` ainda tinha o código antigo, em PySpark. Solução: trocar pelo código em pandas.
 - PySpark no computador exige Java, que decidimos não instalar. A limpeza local usa pandas.
 - O PySpark continua previsto para a versão final no AWS Glue.
-- Em aberto: continuar no VS Code antes da nuvem (recomendado) ou ir direto para a AWS.
+- Decisão: concluir a fase local no VS Code antes de ir para a AWS.
+
+- O PowerShell não encontrou `.venv\Scripts\python.exe`. Solução: entrar na pasta do projeto e usar o `python` instalado no computador. Os comandos com `.venv` das seções anteriores podem ser trocados por `python`.
+
+## 5.1 Envio para o GitHub
+**Situação:** concluído. Repositório: https://github.com/leticiabacellar/financial-data-platform
+
+O `.gitignore` deve ter `.venv/`, `dados/` e `__pycache__/`. Criar no GitHub um repositório vazio chamado `financial-data-platform` e rodar:
+
+```powershell
+git init
+git add .
+git commit -m "Fluxo local: bruto, confiavel e curada"
+git branch -M main
+git remote add origin https://github.com/leticiabacellar/financial-data-platform.git
+git push -u origin main
+```
+
+### O que é Git e GitHub
+Git guarda o histórico de versões do projeto no seu computador. GitHub é o site que guarda uma cópia desse histórico na internet.
+
+| Comando | Para que serve |
+|---|---|
+| `git init` | Começa a controlar as versões da pasta. Usado uma vez |
+| `git add .` | Seleciona as mudanças para a próxima versão. O ponto significa a pasta atual inteira |
+| `git commit -m "mensagem"` | Salva uma versão no computador, com uma descrição (`-m`) |
+| `git branch -M main` | Renomeia o ramo (linha do histórico) atual para `main` |
+| `git remote add origin URL` | Liga o projeto ao repositório do GitHub, com o apelido `origin` |
+| `git push -u origin main` | Envia os commits ao GitHub. O `-u` memoriza o destino |
+
+Nas próximas mudanças, bastam três comandos: `git add .`, `git commit -m "o que mudou"` e `git push`.
+
+### Comandos do terminal usados
+| Comando | Para que serve |
+|---|---|
+| `cd "caminho"` | Entra em uma pasta |
+| `python -m venv .venv` | Cria um ambiente virtual |
+| `python -m pip install nome` | Instala uma biblioteca |
+| `python arquivo.py` | Executa um código Python |
 
 ## 6. Próximos passos
-- [ ] Executar a limpeza e anotar os quatro números
+- [x] Executar a limpeza
+- [x] Criar a camada curada
+- [x] Enviar o projeto para o GitHub, sem a pasta `dados`
 - [ ] Criar o alerta de orçamento na AWS
 - [ ] Criar o S3 e enviar os CSVs
 - [ ] Converter a limpeza para PySpark no Glue
 - [ ] Consultar os dados no Athena
+
+## 7. Histórico do que foi feito
+1. Definimos o projeto e a arquitetura na AWS.
+2. Decidimos desenvolver primeiro no VS Code.
+3. Criamos pastas e arquivos com nomes em português.
+4. Escrevemos o gerador, começando pequeno e depois aumentando para cerca de 202 mil transações.
+5. Corrigimos a falta da biblioteca `faker` e geramos os dados.
+6. Tentamos PySpark, que não estava instalado, e trocamos por pandas.
+7. Resolvemos o erro da `.venv` usando `python` direto.
+8. Executamos a limpeza e a camada curada.
+9. Criamos a documentação.
+10. Publicamos o projeto no GitHub.
+
+11. O `README.md` foi parar na pasta `testes` e depois sumiu do projeto. Foi recuperado pelo histórico do Git, que guarda o que já recebeu commit.
+
+### Erros resolvidos na publicação
+- `src refspec main does not match any`: o terminal estava na pasta errada e não havia commit. Solução: entrar na pasta do projeto.
+- `Authentication failed`: o GitHub não aceita a senha da conta no terminal. Solução: login pelo Git Credential Manager.
+- `Repository not found`: criar o repositório vazio no site antes do `git push`.
