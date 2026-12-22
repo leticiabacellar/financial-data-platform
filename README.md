@@ -32,7 +32,7 @@ financial-data-platform/
 └── requirements.txt
 ```
 
-O `.gitignore` deve conter `.venv/`, `dados/` e `__pycache__/`, para não enviar esses itens ao GitHub. O `requirements.txt` lista as bibliotecas usadas (`faker`, `pandas`, `pyarrow`, `pytest`).
+O `.gitignore` deve conter `.venv/`, `dados/` e `__pycache__/`, para não enviar esses itens ao GitHub. O `requirements.txt` lista as bibliotecas usadas (`faker`, `pandas`, `pyarrow`, `duckdb`, `pytest`).
 
 ### 2.2 Ambiente virtual e bibliotecas
 O ambiente virtual guarda as bibliotecas só deste projeto.
@@ -332,6 +332,96 @@ for nome, tabela in tabelas.items():
 - O `assert` interrompe o programa se alguma transação apontar para uma conta que não existe.
 - O CPF não vai para a dimensão de clientes, por ser um dado sensível.
 
+## 4.3 Consultas de negócio (`codigo/glue/consultas.py`)
+**Situação:** executado.
+
+```python
+from pathlib import Path
+import duckdb
+
+PASTA = Path(__file__).resolve().parents[2] / "dados" / "curada"
+
+for nome in ["dim_cliente", "dim_conta", "fato_transacao"]:
+    duckdb.read_parquet(str(PASTA / f"{nome}.parquet")).create_view(nome)
+
+consultas = {
+    "Total por tipo": """
+        SELECT tipo, COUNT(*) AS quantidade, SUM(valor) AS total
+        FROM fato_transacao WHERE status = 'aprovada'
+        GROUP BY tipo ORDER BY total DESC
+    """,
+    "Percentual de recusa": """
+        SELECT tipo,
+               ROUND(100 * AVG(CASE WHEN status = 'recusada' THEN 1 ELSE 0 END), 2) AS recusa
+        FROM fato_transacao GROUP BY tipo
+    """,
+    "10 clientes que mais movimentam": """
+        SELECT c.cliente_id, c.nome, SUM(f.valor) AS total
+        FROM fato_transacao f
+        JOIN dim_conta ct ON f.conta_id = ct.conta_id
+        JOIN dim_cliente c ON ct.cliente_id = c.cliente_id
+        WHERE f.status = 'aprovada'
+        GROUP BY c.cliente_id, c.nome ORDER BY total DESC LIMIT 10
+    """,
+}
+
+for titulo, sql in consultas.items():
+    print("\n" + titulo)
+    print(duckdb.sql(sql))
+```
+
+- `create_view` dá um nome de tabela a cada arquivo, para usar no SQL.
+- `WHERE` filtra, `GROUP BY` agrupa, `ORDER BY` ordena e `JOIN` junta tabelas.
+
+### Resultados (dados sintéticos)
+| Tipo | Transações aprovadas | Total (R$) | Recusa |
+|---|---|---|---|
+| TED | 9.157 | 17.693.927,43 | 5,23% |
+| Pix | 92.030 | 16.923.508,11 | 4,96% |
+| Cartão | 64.549 | 11.877.846,48 | 5,02% |
+| Boleto | 18.636 | 3.413.932,67 | 4,86% |
+
+O Pix lidera em quantidade e a TED em valor.
+
+## 4.4 Execução com um comando (`codigo/executar.py`)
+**Situação:** executado com sucesso.
+
+```powershell
+python codigo\executar.py
+```
+
+```python
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+CODIGO = Path(__file__).resolve().parent
+ETAPAS = ["gerador/gerar_dados.py", "glue/tarefa.py", "glue/curada.py",
+          "glue/modelo.py", "glue/consultas.py"]
+
+def registrar(mensagem):
+    print(f"{datetime.now():%H:%M:%S} {mensagem}", flush=True)
+
+for etapa in ETAPAS:
+    for tentativa in (1, 2):
+        registrar(f"Iniciando {etapa} (tentativa {tentativa})")
+        resultado = subprocess.run([sys.executable, str(CODIGO / etapa)])
+        if resultado.returncode == 0:
+            registrar(f"OK: {etapa}")
+            break
+    else:
+        registrar(f"FALHOU: {etapa}. Processo interrompido.")
+        sys.exit(1)
+
+registrar("Projeto executado com sucesso!")
+```
+
+Roda as etapas em ordem, tenta cada uma até duas vezes e para se continuar falhando. `sys.executable` usa o mesmo Python nas etapas.
+
+### Reconciliação
+202.000 lidas = 2.000 repetidas + 5.956 rejeitadas + 194.044 boas.
+
 ## 5. Problemas e decisões
 - `No module named 'pyspark'`: o `tarefa.py` ainda tinha o código antigo, em PySpark. Solução: trocar pelo código em pandas.
 - PySpark no computador exige Java, que decidimos não instalar. A limpeza local usa pandas.
@@ -379,8 +469,8 @@ Nas próximas mudanças, bastam três comandos: `git add .`, `git commit -m "o q
 ## 6. Próximos passos
 - [x] Limpeza, camada curada e GitHub
 - [x] Modelo dimensional
-- [ ] Consultas de negócio em SQL
-- [ ] Executar tudo em ordem, com tratamento de falhas
+- [x] Consultas de negócio em SQL
+- [x] Executar tudo em ordem, com tratamento de falhas
 - [ ] Cargas incrementais
 - [ ] Testes
 - [ ] Simulação de eventos em tempo real
